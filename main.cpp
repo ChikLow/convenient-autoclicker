@@ -7,6 +7,8 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -18,7 +20,7 @@ constexpr wchar_t title[] = L"Автоклікер";
 constexpr wchar_t mainClass[] = L"ConvenientAutoClicker.Main";
 constexpr wchar_t markerClass[] = L"ConvenientAutoClicker.Marker";
 constexpr int clientWidth = 470;
-constexpr int clientHeight = 458;
+constexpr int clientHeight = 505;
 constexpr int markerSize = 48;
 constexpr COLORREF markerTransparent = RGB(255, 0, 255);
 constexpr COLORREF background = RGB(240, 244, 248);
@@ -29,7 +31,8 @@ constexpr COLORREF activeColor = RGB(10, 103, 76);
 
 enum ControlId {
     mouseEnabledId = 100, mouseButtonId, mouseIntervalId, markerButtonId,
-    keyEnabledId, keyFieldId, keyIntervalId, startButtonId, mouseHoldId, keyHoldId
+    keyEnabledId, keyFieldId, keyIntervalId, startButtonId, mouseHoldId, keyHoldId,
+    markerListId, addMarkerId, removeMarkerId
 };
 enum HotkeyId { toggleHotkey = 1, placeHotkey };
 enum class State { idle, countdown, running };
@@ -229,6 +232,13 @@ public:
     }
 
 private:
+    struct Marker {
+        App* app;
+        HWND handle = nullptr;
+        POINT point{};
+        std::size_t number = 0;
+    };
+
     struct Control {
         HWND handle;
         int x, y, width, height;
@@ -238,12 +248,12 @@ private:
     HINSTANCE instance_;
     HANDLE timer_ = nullptr;
     HWND window_ = nullptr;
-    HWND marker_ = nullptr;
     HWND focusBeforeDrag_ = nullptr;
     HWND mouseEnabled_ = nullptr, mouseButton_ = nullptr, mouseInterval_ = nullptr;
     HWND keyEnabled_ = nullptr, keyField_ = nullptr, keyInterval_ = nullptr;
     HWND mouseHold_ = nullptr, keyHold_ = nullptr;
     HWND markerButton_ = nullptr, pointLabel_ = nullptr, startButton_ = nullptr;
+    HWND markerList_ = nullptr, addMarkerButton_ = nullptr, removeMarkerButton_ = nullptr;
     HWND status_ = nullptr, shortcuts_ = nullptr;
     HBRUSH backgroundBrush_ = nullptr;
     HFONT normalFont_ = nullptr, mediumFont_ = nullptr, titleFont_ = nullptr;
@@ -252,8 +262,11 @@ private:
     COLORREF statusColor_ = muted;
 
     std::array<bool, 2> hotkeys_{};
-    bool hasPoint_ = false, markerVisible_ = false, dragging_ = false;
-    POINT point_{}, grabOffset_{};
+    std::vector<std::unique_ptr<Marker>> markers_;
+    std::size_t selectedMarker_ = 0, nextMarker_ = 0;
+    bool markersVisible_ = true;
+    Marker* draggedMarker_ = nullptr;
+    POINT grabOffset_{};
     Key key_{};
     State state_ = State::idle;
     Action mouse_{}, keyboard_{};
@@ -286,24 +299,31 @@ private:
         control(L"STATIC", L"Інтервал, мс", SS_LEFT, 0, 237, 122, 192, 19);
         mouseInterval_ = control(L"EDIT", L"100", ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP,
                                  mouseIntervalId, 237, 143, 192, 29, &App::normalFont_, WS_EX_CLIENTEDGE);
-        markerButton_ = control(L"BUTTON", L"Показати мітку", BS_PUSHBUTTON | WS_TABSTOP,
-                                 markerButtonId, 41, 189, 175, 33);
-        pointLabel_ = control(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, 0, 237, 189, 192, 33);
+        control(L"STATIC", L"Мітка", SS_LEFT, 0, 41, 179, 170, 19);
+        markerList_ = control(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                              markerListId, 41, 199, 175, 150);
+        pointLabel_ = control(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, 0, 237, 195, 192, 33);
+        addMarkerButton_ = control(L"BUTTON", L"Додати", BS_PUSHBUTTON | WS_TABSTOP,
+                                    addMarkerId, 41, 237, 116, 32);
+        removeMarkerButton_ = control(L"BUTTON", L"Видалити", BS_PUSHBUTTON | WS_TABSTOP,
+                                       removeMarkerId, 165, 237, 116, 32);
+        markerButton_ = control(L"BUTTON", L"Сховати всі", BS_PUSHBUTTON | WS_TABSTOP,
+                                 markerButtonId, 289, 237, 140, 32);
 
         keyEnabled_ = control(L"BUTTON", L"Натискання клавіші", BS_AUTOCHECKBOX | WS_TABSTOP,
-                               keyEnabledId, 41, 255, 185, 24, &App::mediumFont_);
+                               keyEnabledId, 41, 302, 185, 24, &App::mediumFont_);
         keyHold_ = control(L"BUTTON", L"Утримувати", BS_AUTOCHECKBOX | WS_TABSTOP,
-                            keyHoldId, 237, 255, 192, 24);
-        control(L"STATIC", L"Клавіша", SS_LEFT, 0, 41, 289, 170, 19);
+                            keyHoldId, 237, 302, 192, 24);
+        control(L"STATIC", L"Клавіша", SS_LEFT, 0, 41, 336, 170, 19);
         keyField_ = control(L"EDIT", L"", ES_READONLY | ES_AUTOHSCROLL | WS_TABSTOP,
-                            keyFieldId, 41, 310, 175, 29, &App::normalFont_, WS_EX_CLIENTEDGE);
-        control(L"STATIC", L"Інтервал, мс", SS_LEFT, 0, 237, 289, 192, 19);
+                            keyFieldId, 41, 357, 175, 29, &App::normalFont_, WS_EX_CLIENTEDGE);
+        control(L"STATIC", L"Інтервал, мс", SS_LEFT, 0, 237, 336, 192, 19);
         keyInterval_ = control(L"EDIT", L"100", ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP,
-                               keyIntervalId, 237, 310, 192, 29, &App::normalFont_, WS_EX_CLIENTEDGE);
-        status_ = control(L"STATIC", L"", SS_LEFT, 0, 25, 371, 274, 42, &App::mediumFont_);
+                               keyIntervalId, 237, 357, 192, 29, &App::normalFont_, WS_EX_CLIENTEDGE);
+        status_ = control(L"STATIC", L"", SS_LEFT, 0, 25, 418, 274, 42, &App::mediumFont_);
         startButton_ = control(L"BUTTON", L"Запустити", BS_DEFPUSHBUTTON | WS_TABSTOP,
-                               startButtonId, 315, 367, 130, 39, &App::mediumFont_);
-        shortcuts_ = control(L"STATIC", L"", SS_LEFT, 0, 25, 424, 420, 23);
+                               startButtonId, 315, 414, 130, 39, &App::mediumFont_);
+        shortcuts_ = control(L"STATIC", L"", SS_LEFT, 0, 25, 471, 420, 23);
 
         for (const auto& item : controls_) if (!item.handle) return false;
         for (const auto& button : mouseButtons) {
@@ -319,11 +339,11 @@ private:
         hotkeys_[0] = RegisterHotKey(window_, toggleHotkey, MOD_NOREPEAT, VK_F6) != FALSE;
         hotkeys_[1] = RegisterHotKey(window_, placeHotkey, MOD_NOREPEAT, VK_F7) != FALSE;
         std::wstring hint = hotkeys_[0] ? L"F6  Старт / стоп" : L"F6  Зайнята";
-        hint += hotkeys_[1] ? L"      F7  Мітка під курсором" : L"      F7  Зайнята";
+        hint += hotkeys_[1] ? L"      F7  Додати мітку під курсором" : L"      F7  Зайнята";
         SetWindowTextW(shortcuts_, hint.c_str());
         applyLayout();
         updateUi();
-        setStatus(L"Поставте мітку для кліків мишею.");
+        setStatus(L"Додайте мітку для кліків мишею.");
         return true;
     }
 
@@ -356,8 +376,8 @@ private:
         const auto oldBrush = SelectObject(dc, GetStockObject(WHITE_BRUSH));
         const HPEN border = CreatePen(PS_SOLID, px(1), RGB(212, 222, 232));
         const auto oldPen = SelectObject(dc, border);
-        RoundRect(dc, px(25), px(74), px(445), px(237), px(14), px(14));
-        RoundRect(dc, px(25), px(242), px(445), px(353), px(14), px(14));
+        RoundRect(dc, px(25), px(74), px(445), px(284), px(14), px(14));
+        RoundRect(dc, px(25), px(289), px(445), px(400), px(14), px(14));
         SelectObject(dc, oldPen);
         SelectObject(dc, oldBrush);
         DeleteObject(border);
@@ -381,19 +401,22 @@ private:
         EnableWindow(mouseHold_, mouseEditable);
         EnableWindow(mouseButton_, mouseEditable);
         EnableWindow(mouseInterval_, mouseEditable && !checked(mouseHold_));
-        EnableWindow(markerButton_, mouseEditable);
+        EnableWindow(addMarkerButton_, mouseEditable);
+        EnableWindow(removeMarkerButton_, mouseEditable && !markers_.empty());
+        EnableWindow(markerList_, mouseEditable && !markers_.empty());
+        EnableWindow(markerButton_, idle && !markers_.empty());
         EnableWindow(keyHold_, keyEditable);
         EnableWindow(keyField_, keyEditable);
         EnableWindow(keyInterval_, keyEditable && !checked(keyHold_));
         SetWindowTextW(startButton_, idle ? L"Запустити" : state_ == State::countdown ? L"Скасувати" : L"Зупинити");
-        if (marker_) {
-            auto style = GetWindowLongPtrW(marker_, GWL_EXSTYLE);
+        for (const auto& marker : markers_) {
+            auto style = GetWindowLongPtrW(marker->handle, GWL_EXSTYLE);
             if (idle) style &= ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT);
             else style |= WS_EX_TRANSPARENT;
-            SetWindowLongPtrW(marker_, GWL_EXSTYLE, style);
-            SetWindowPos(marker_, nullptr, 0, 0, 0, 0,
+            SetWindowLongPtrW(marker->handle, GWL_EXSTYLE, style);
+            SetWindowPos(marker->handle, nullptr, 0, 0, 0, 0,
                          SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-            InvalidateRect(marker_, nullptr, FALSE);
+            InvalidateRect(marker->handle, nullptr, FALSE);
         }
         updateMarkerLabel();
     }
@@ -401,10 +424,12 @@ private:
     void updateKeyLabel() const { SetWindowTextW(keyField_, keyName(key_).c_str()); }
 
     void updateMarkerLabel() const {
-        SetWindowTextW(markerButton_, markerVisible_ ? L"Сховати мітку" : L"Показати мітку");
-        const std::wstring label = hasPoint_
-            ? L"X " + std::to_wstring(point_.x) + L"    Y " + std::to_wstring(point_.y)
-            : L"Мітку не встановлено";
+        SetWindowTextW(markerButton_, markersVisible_ ? L"Сховати всі" : L"Показати всі");
+        std::wstring label = L"Міток ще немає";
+        if (!markers_.empty()) {
+            const auto point = markers_[selectedMarker_]->point;
+            label = L"X " + std::to_wstring(point.x) + L"    Y " + std::to_wstring(point.y);
+        }
         SetWindowTextW(pointLabel_, label.c_str());
     }
 
@@ -424,60 +449,116 @@ private:
         return {area.right - markerSize, area.top + markerSize};
     }
 
-    void toggleMarker() {
-        if (markerVisible_) {
-            ShowWindow(marker_, SW_HIDE);
-            markerVisible_ = false;
-            updateMarkerLabel();
-            return;
-        }
-        placeMarker(hasPoint_ ? point_ : initialPoint());
-    }
-
-    void placeMarker(POINT point) {
-        if (!marker_) {
-            marker_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                                      markerClass, L"Мітка автоклікера", WS_POPUP, 0, 0,
-                                      markerSize, markerSize, nullptr, nullptr, instance_, this);
-            if (!marker_ || !SetLayeredWindowAttributes(marker_, markerTransparent, 255, LWA_COLORKEY)) {
-                if (marker_) DestroyWindow(marker_);
-                marker_ = nullptr;
-                setStatus(L"Не вдалося показати мітку.", errorColor);
-                return;
-            }
-        }
-        markerVisible_ = true;
-        moveMarker(point);
-        setStatus(L"Перетягніть мітку на потрібне місце.");
-    }
-
-    void moveMarker(POINT point) {
+    POINT nextPoint() const {
+        const POINT start = markers_.empty() ? initialPoint() : markers_[selectedMarker_]->point;
         MONITORINFO info{};
         info.cbSize = sizeof(info);
-        if (!GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST), &info)) return;
-        const RECT bounds = info.rcMonitor;
-        point_.x = std::clamp(point.x, bounds.left, bounds.right - 1);
-        point_.y = std::clamp(point.y, bounds.top, bounds.bottom - 1);
-        hasPoint_ = true;
-        SetWindowPos(marker_, HWND_TOPMOST, point_.x - markerSize / 2, point_.y - markerSize / 2,
-                     0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (!GetMonitorInfoW(MonitorFromPoint(start, MONITOR_DEFAULTTONEAREST), &info)) return start;
+        const RECT area = info.rcWork;
+        constexpr int step = markerSize + 10;
+        const LONG columns = std::max(1L, (area.right - area.left) / step);
+        const LONG rows = std::max(1L, (area.bottom - area.top) / step);
+        const LONG startColumn = std::clamp((start.x - area.left) / step, 0L, columns - 1);
+        const LONG startRow = std::clamp((start.y - area.top) / step, 0L, rows - 1);
+        for (LONG i = 0; i < columns * rows; ++i) {
+            const LONG slot = (startRow * columns + startColumn + i) % (columns * rows);
+            const POINT candidate{area.left + (slot % columns) * step + step / 2,
+                                  area.top + (slot / columns) * step + step / 2};
+            if (std::none_of(markers_.begin(), markers_.end(), [candidate](const auto& marker) {
+                return std::abs(marker->point.x - candidate.x) < markerSize &&
+                       std::abs(marker->point.y - candidate.y) < markerSize;
+            })) return candidate;
+        }
+        return start;
+    }
+
+    void toggleMarkers() {
+        markersVisible_ = !markersVisible_;
+        for (const auto& marker : markers_) ShowWindow(marker->handle, markersVisible_ ? SW_SHOWNOACTIVATE : SW_HIDE);
+        updateMarkerLabel();
+    }
+
+    void addMarker(POINT point) {
+        auto marker = std::make_unique<Marker>();
+        marker->app = this;
+        marker->handle = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                                         markerClass, L"Мітка автоклікера", WS_POPUP, 0, 0,
+                                         markerSize, markerSize, nullptr, nullptr, instance_, marker.get());
+        if (!marker->handle || !SetLayeredWindowAttributes(marker->handle, markerTransparent, 255, LWA_COLORKEY)) {
+            if (marker->handle) DestroyWindow(marker->handle);
+            setStatus(L"Не вдалося додати мітку.", errorColor);
+            return;
+        }
+        if (!markersVisible_) toggleMarkers();
+        markers_.push_back(std::move(marker));
+        selectedMarker_ = markers_.size() - 1;
+        moveMarker(*markers_.back(), point);
+        refreshMarkerList();
+        setStatus(markers_.size() == 1 ? L"Перетягніть мітку на потрібне місце." : L"Кліки йтимуть за номерами міток.");
+    }
+
+    void removeMarker() {
+        if (markers_.empty()) return;
+        auto item = markers_.begin() + selectedMarker_;
+        DestroyWindow((*item)->handle);
+        markers_.erase(item);
+        refreshMarkerList();
+        setStatus(markers_.empty() ? L"Додайте мітку для кліків мишею." : L"Мітку видалено.");
+    }
+
+    void refreshMarkerList() {
+        SendMessageW(markerList_, CB_RESETCONTENT, 0, 0);
+        for (std::size_t i = 0; i < markers_.size(); ++i) {
+            markers_[i]->number = i + 1;
+            const auto label = L"Мітка " + std::to_wstring(i + 1);
+            SetWindowTextW(markers_[i]->handle, label.c_str());
+            SendMessageW(markerList_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        }
+        selectedMarker_ = markers_.empty() ? 0 : std::min(selectedMarker_, markers_.size() - 1);
+        if (!markers_.empty()) SendMessageW(markerList_, CB_SETCURSEL, selectedMarker_, 0);
+        updateUi();
+    }
+
+    void selectMarker(std::size_t index) {
+        if (index >= markers_.size() || index == selectedMarker_) return;
+        InvalidateRect(markers_[selectedMarker_]->handle, nullptr, FALSE);
+        selectedMarker_ = index;
+        SendMessageW(markerList_, CB_SETCURSEL, selectedMarker_, 0);
+        InvalidateRect(markers_[selectedMarker_]->handle, nullptr, FALSE);
+        updateMarkerLabel();
+    }
+
+    void moveMarker(Marker& marker, POINT point) {
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST), &info)) {
+            const RECT bounds = info.rcMonitor;
+            point.x = std::clamp(point.x, bounds.left, bounds.right - 1);
+            point.y = std::clamp(point.y, bounds.top, bounds.bottom - 1);
+        }
+        marker.point = point;
+        SetWindowPos(marker.handle, HWND_TOPMOST, point.x - markerSize / 2, point.y - markerSize / 2,
+                     0, 0, SWP_NOSIZE | SWP_NOACTIVATE | (markersVisible_ ? SWP_SHOWWINDOW : 0));
         updateMarkerLabel();
     }
 
     void moveDraggedMarker() {
         POINT cursor{};
-        if (GetCursorPos(&cursor)) moveMarker({cursor.x - grabOffset_.x, cursor.y - grabOffset_.y});
+        if (draggedMarker_ && GetCursorPos(&cursor)) {
+            moveMarker(*draggedMarker_, {cursor.x - grabOffset_.x, cursor.y - grabOffset_.y});
+        }
     }
 
-    void paintMarker() const {
+    void paintMarker(const Marker& marker) const {
         PAINTSTRUCT paint{};
-        HDC dc = BeginPaint(marker_, &paint);
+        HDC dc = BeginPaint(marker.handle, &paint);
         const HBRUSH clear = CreateSolidBrush(markerTransparent);
         RECT bounds{0, 0, markerSize, markerSize};
         FillRect(dc, &bounds, clear);
 
         const bool active = state_ != State::idle;
-        const COLORREF accent = active ? RGB(143, 246, 155) : RGB(85, 230, 206);
+        const bool selected = marker.number == selectedMarker_ + 1;
+        const COLORREF accent = active ? RGB(143, 246, 155) : selected ? RGB(85, 230, 206) : RGB(187, 208, 227);
         const HBRUSH center = CreateSolidBrush(active ? markerTransparent : RGB(21, 40, 55));
         const HPEN rim = CreatePen(PS_SOLID, 4, RGB(18, 36, 52));
         const HPEN ring = CreatePen(PS_SOLID, 2, accent);
@@ -486,11 +567,19 @@ private:
         Ellipse(dc, 3, 3, markerSize - 2, markerSize - 2);
         SelectObject(dc, ring);
         Ellipse(dc, 6, 6, markerSize - 5, markerSize - 5);
+        SetBkMode(dc, OPAQUE);
+        SetBkColor(dc, ink);
+        SetTextColor(dc, accent);
+        const auto previousFont = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+        const auto number = std::to_wstring(marker.number);
+        RECT numberBounds{3, 9, markerSize - 3, 23};
+        DrawTextW(dc, number.c_str(), static_cast<int>(number.size()), &numberBounds, DT_CENTER | DT_SINGLELINE);
+        SelectObject(dc, previousFont);
         const int mid = markerSize / 2;
-        MoveToEx(dc, mid - 7, mid, nullptr);
-        LineTo(dc, mid + 8, mid);
-        MoveToEx(dc, mid, mid - 7, nullptr);
-        LineTo(dc, mid, mid + 8);
+        MoveToEx(dc, mid - 6, mid, nullptr);
+        LineTo(dc, mid + 7, mid);
+        MoveToEx(dc, mid, mid - 3, nullptr);
+        LineTo(dc, mid, mid + 7);
 
         SelectObject(dc, oldPen);
         SelectObject(dc, oldBrush);
@@ -498,7 +587,7 @@ private:
         DeleteObject(ring);
         DeleteObject(center);
         DeleteObject(clear);
-        EndPaint(marker_, &paint);
+        EndPaint(marker.handle, &paint);
     }
 
     void toggleRun(bool waitForFocus) {
@@ -514,8 +603,8 @@ private:
             setStatus(L"Увімкніть мишу або клавіатуру.", errorColor);
             return;
         }
-        if (mouse_.enabled && !hasPoint_) {
-            setStatus(L"Спочатку поставте мітку для кліків.", errorColor);
+        if (mouse_.enabled && markers_.empty()) {
+            setStatus(L"Спочатку додайте мітку для кліків.", errorColor);
             return;
         }
         if (!validateInterval(mouse_, mouseInterval_) || !validateInterval(keyboard_, keyInterval_)) return;
@@ -524,7 +613,7 @@ private:
         if (selection >= 0 && static_cast<std::size_t>(selection) < mouseButtons.size()) {
             selectedMouseButton_ = static_cast<std::size_t>(selection);
         }
-        if (GetCapture() == marker_ && marker_) ReleaseCapture();
+        if (draggedMarker_) ReleaseCapture();
 
         if (waitForFocus) {
             state_ = State::countdown;
@@ -549,6 +638,7 @@ private:
 
     void start(Clock::time_point now) {
         state_ = State::running;
+        nextMarker_ = 0;
         mouse_.next = keyboard_.next = now;
         updateUi();
         setStatus(L"Автоклікер працює.", activeColor);
@@ -619,11 +709,18 @@ private:
     }
 
     bool runMouse() {
-        if (GetAncestor(WindowFromPoint(point_), GA_ROOT) == window_) return true;
+        if (markers_.empty()) return false;
         const auto& button = mouseButtons[selectedMouseButton_];
-        if (!mouse_.hold) return sendClick(point_, button);
+        if (!mouse_.hold) {
+            const POINT point = markers_[nextMarker_]->point;
+            nextMarker_ = (nextMarker_ + 1) % markers_.size();
+            if (GetAncestor(WindowFromPoint(point), GA_ROOT) == window_) return true;
+            return sendClick(point, button);
+        }
+        const POINT point = markers_[selectedMarker_]->point;
+        if (GetAncestor(WindowFromPoint(point), GA_ROOT) == window_) return true;
         if (GetAsyncKeyState(button.virtualKey) < 0) return true;
-        mouse_.held = holdMouse(point_, button);
+        mouse_.held = holdMouse(point, button);
         return mouse_.held;
     }
 
@@ -664,12 +761,24 @@ private:
             case keyEnabledId:
                 if (HIWORD(wParam) == BN_CLICKED && state_ == State::idle) {
                     updateUi();
-                    setStatus(checked(mouseEnabled_) && !hasPoint_ ? L"Поставте мітку для кліків мишею." :
+                    setStatus(checked(mouseEnabled_) && markers_.empty() ? L"Додайте мітку для кліків мишею." :
                               checked(keyEnabled_) ? L"Клацніть поле «Клавіша» й натисніть потрібну." : L"Готово.");
                 }
                 return 0;
+            case markerListId:
+                if (HIWORD(wParam) == CBN_SELCHANGE && state_ == State::idle) {
+                    const auto selected = SendMessageW(markerList_, CB_GETCURSEL, 0, 0);
+                    if (selected != CB_ERR) selectMarker(static_cast<std::size_t>(selected));
+                }
+                return 0;
+            case addMarkerId:
+                if (HIWORD(wParam) == BN_CLICKED && state_ == State::idle) addMarker(nextPoint());
+                return 0;
+            case removeMarkerId:
+                if (HIWORD(wParam) == BN_CLICKED && state_ == State::idle) removeMarker();
+                return 0;
             case markerButtonId:
-                if (HIWORD(wParam) == BN_CLICKED && state_ == State::idle) toggleMarker();
+                if (HIWORD(wParam) == BN_CLICKED && state_ == State::idle) toggleMarkers();
                 return 0;
             case IDOK:
             case startButtonId:
@@ -681,7 +790,7 @@ private:
             if (wParam == toggleHotkey) toggleRun(GetForegroundWindow() == window_);
             if (wParam == placeHotkey && state_ == State::idle) {
                 POINT point{};
-                if (GetCursorPos(&point)) placeMarker(point);
+                if (GetCursorPos(&point)) addMarker(point);
             }
             return 0;
         case WM_TIMER:
@@ -698,32 +807,40 @@ private:
             applyLayout();
             return 0;
         }
-        case WM_DISPLAYCHANGE:
-            if (hasPoint_ && !MonitorFromPoint(point_, MONITOR_DEFAULTTONULL)) {
-                hasPoint_ = false;
-                if (markerVisible_) ShowWindow(marker_, SW_HIDE);
-                markerVisible_ = false;
-                if (state_ != State::idle && mouse_.enabled) stop(L"Поставте мітку на доступному екрані.", errorColor);
-                updateMarkerLabel();
+        case WM_DISPLAYCHANGE: {
+            const auto disconnected = [](const auto& marker) {
+                return !MonitorFromPoint(marker->point, MONITOR_DEFAULTTONULL);
+            };
+            if (std::any_of(markers_.begin(), markers_.end(), disconnected)) {
+                constexpr wchar_t message[] = L"Видалено мітки з від'єднаного екрана.";
+                if (state_ != State::idle && mouse_.enabled) stop(message, errorColor);
+                else setStatus(message, errorColor);
+                std::erase_if(markers_, [&](const auto& marker) {
+                    if (!disconnected(marker)) return false;
+                    DestroyWindow(marker->handle);
+                    return true;
+                });
+                refreshMarkerList();
             }
             return 0;
+        }
         case WM_DESTROY:
             if (hotkeys_[0]) UnregisterHotKey(window_, toggleHotkey);
             if (hotkeys_[1]) UnregisterHotKey(window_, placeHotkey);
             CancelWaitableTimer(timer_);
             KillTimer(window_, releaseTimer);
             releaseHolds();
-            if (marker_) DestroyWindow(marker_);
+            for (const auto& marker : markers_) DestroyWindow(marker->handle);
             PostQuitMessage(0);
             return 0;
         }
         return DefWindowProcW(window_, message, wParam, lParam);
     }
 
-    LRESULT onMarkerMessage(HWND marker, UINT message, WPARAM wParam, LPARAM lParam) {
+    LRESULT onMarkerMessage(Marker& marker, UINT message, WPARAM wParam, LPARAM lParam) {
         switch (message) {
         case WM_PAINT:
-            paintMarker();
+            paintMarker(marker);
             return 0;
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
@@ -732,34 +849,37 @@ private:
             break;
         case WM_LBUTTONDOWN:
             if (state_ == State::idle && GetCursorPos(&grabOffset_)) {
-                grabOffset_.x -= point_.x;
-                grabOffset_.y -= point_.y;
+                selectMarker(marker.number - 1);
+                grabOffset_.x -= marker.point.x;
+                grabOffset_.y -= marker.point.y;
                 focusBeforeDrag_ = GetForegroundWindow();
-                SetForegroundWindow(marker);
-                dragging_ = true;
-                SetCapture(marker);
+                SetForegroundWindow(marker.handle);
+                draggedMarker_ = &marker;
+                SetCapture(marker.handle);
             }
             return 0;
         case WM_MOUSEMOVE:
-            if (dragging_) moveDraggedMarker();
+            if (draggedMarker_ == &marker) moveDraggedMarker();
             return 0;
         case WM_LBUTTONUP:
-            if (dragging_) {
+            if (draggedMarker_ == &marker) {
                 moveDraggedMarker();
                 ReleaseCapture();
             }
             return 0;
         case WM_CAPTURECHANGED:
-            dragging_ = false;
-            if (IsWindow(focusBeforeDrag_) && GetForegroundWindow() == marker) {
-                SetForegroundWindow(focusBeforeDrag_);
+            if (draggedMarker_ == &marker) {
+                draggedMarker_ = nullptr;
+                if (IsWindow(focusBeforeDrag_) && GetForegroundWindow() == marker.handle) {
+                    SetForegroundWindow(focusBeforeDrag_);
+                }
+                focusBeforeDrag_ = nullptr;
             }
-            focusBeforeDrag_ = nullptr;
             return 0;
         case WM_ERASEBKGND:
             return 1;
         }
-        return DefWindowProcW(marker, message, wParam, lParam);
+        return DefWindowProcW(marker.handle, message, wParam, lParam);
     }
 
     static LRESULT CALLBACK keyProc(HWND handle, UINT message, WPARAM wParam, LPARAM lParam,
@@ -808,9 +928,14 @@ private:
     }
 
     static LRESULT CALLBACK markerProc(HWND handle, UINT message, WPARAM wParam, LPARAM lParam) {
-        if (App* self = appFromWindow(handle, message, lParam)) {
-            if (message == WM_NCCREATE) self->marker_ = handle;
-            return self->onMarkerMessage(handle, message, wParam, lParam);
+        if (message == WM_NCCREATE) {
+            const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+            auto* marker = static_cast<Marker*>(create->lpCreateParams);
+            marker->handle = handle;
+            SetWindowLongPtrW(handle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(marker));
+        }
+        if (auto* marker = reinterpret_cast<Marker*>(GetWindowLongPtrW(handle, GWLP_USERDATA))) {
+            return marker->app->onMarkerMessage(*marker, message, wParam, lParam);
         }
         return DefWindowProcW(handle, message, wParam, lParam);
     }
