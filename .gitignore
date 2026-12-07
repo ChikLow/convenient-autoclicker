@@ -1,0 +1,10 @@
+# Local build outputs
+/AutoClicker.exe
+*.o
+*.obj
+*.res
+*.pdb
+
+# Local editor settings
+/.idea/
+/.vscode/
